@@ -1,0 +1,350 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  username     String   @unique
+  name         String
+  role         String   @default("CASHIER") // OWNER | CASHIER
+  pinHash      String?  // cashier PIN (4–6 digits), bcrypt hashed
+  passwordHash String?  // owner password, bcrypt hashed
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions  Session[]
+  shifts    Shift[]
+  bills     Bill[]
+  auditLogs AuditLog[]
+  cancellations Cancellation[]
+
+  @@map("users")
+}
+
+model Counter {
+  id           Int    @id @default(autoincrement())
+  name         String // "Counter 1", "Counter 2"
+  pcIdentifier String @unique // MAC address or hostname set on first launch
+  billPrefix   String @default("C") // counter-wise bill prefix, e.g. "C1"
+  lastBillSeq  Int    @default(0)   // running sequence for this counter
+  lastTokenSeq Int    @default(0)   // running token number for this counter
+  isActive     Boolean @default(true)
+
+  sessions Session[]
+  shifts   Shift[]
+  bills    Bill[]
+
+  @@map("counters")
+}
+
+model Session {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  counterId Int
+  token     String   @unique
+  refreshToken String @unique
+  expiresAt DateTime
+  refreshExpiresAt DateTime
+  createdAt DateTime @default(now())
+  revokedAt DateTime?
+
+  user    User    @relation(fields: [userId], references: [id])
+  counter Counter @relation(fields: [counterId], references: [id])
+
+  @@map("sessions")
+}
+
+model Shift {
+  id           Int       @id @default(autoincrement())
+  counterId    Int
+  userId       Int
+  openedAt     DateTime  @default(now())
+  closedAt     DateTime?
+  openingCash  Float     @default(0)
+  closingCash  Float?
+  totalSales   Float     @default(0)
+  notes        String?
+
+  counter Counter @relation(fields: [counterId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+  bills   Bill[]
+
+  @@map("shifts")
+}
+
+model Customer {
+  id        Int      @id @default(autoincrement())
+  name      String
+  phone     String?
+  address   String?
+  balance   Float    @default(0) // positive = credit owed by customer
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  bills Bill[]
+
+  @@map("customers")
+}
+
+model Category {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  products Product[]
+
+  @@map("categories")
+}
+
+model Product {
+  id         Int      @id @default(autoincrement())
+  name       String
+  printName  String?  // short name for receipts (falls back to name)
+  category   String   @default("GENERAL")
+  categoryId Int?
+  unit       String   @default("pcs")     // L, kg, pcs, g
+  price      Float
+  stockQty   Float    @default(0)
+  lowStockAt Float    @default(10)
+  isRawMilk  Boolean  @default(false)
+  quickQtys  String?  // comma-separated quick-pick quantities
+  // ── Supermarket / barcode fields ─────────────────────────────
+  barcode    String?  // EAN-13, EAN-8, UPC-A, Code128, or internal code
+  mrp        Float?   // Maximum Retail Price (shown on receipt)
+  hsnCode    String?  // HSN code for GST
+  taxSlab    String?  // "0", "5", "12", "18", "28" (GST %)
+  isBarcoded Boolean  @default(false) // true = auto-add on scan; false = qty picker
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  categoryRef   Category?      @relation(fields: [categoryId], references: [id])
+  billItems     BillItem[]
+  purchaseItems PurchaseItem[]
+  stockLedger   StockLedger[]
+
+  @@unique([barcode])
+  @@map("products")
+}
+
+model Supplier {
+  id        Int      @id @default(autoincrement())
+  name      String
+  phone     String?
+  address   String?
+  balance   Float    @default(0) // positive = we owe the supplier (payable)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  purchases Purchase[]
+
+  @@map("suppliers")
+}
+
+model Farmer {
+  id          Int      @id @default(autoincrement())
+  name        String
+  phone       String?
+  village     String?
+  ratePerLitre Float   @default(0)
+  balance     Float    @default(0) // positive = we owe the farmer
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  milkCollections MilkCollection[]
+
+  @@map("farmers")
+}
+
+model Purchase {
+  id          Int      @id @default(autoincrement())
+  invoiceNo   String?  // supplier's invoice number (optional)
+  supplierId  Int
+  userId      Int
+  total        Float
+  gstAmount    Float    @default(0)
+  invoiceTotal Float    @default(0)
+  notes        String?
+  createdAt    DateTime @default(now())
+
+  supplier Supplier       @relation(fields: [supplierId], references: [id])
+  items    PurchaseItem[]
+
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id         Int   @id @default(autoincrement())
+  purchaseId Int
+  productId  Int
+  qty          Float
+  costPrice    Float
+  subtotal     Float
+  sellingPrice Float @default(0)
+  gstRate      Float @default(0)
+  gstAmount    Float @default(0)
+
+  purchase Purchase @relation(fields: [purchaseId], references: [id])
+  product  Product  @relation(fields: [productId], references: [id])
+
+  @@map("purchase_items")
+}
+
+model MilkCollection {
+  id         Int      @id @default(autoincrement())
+  farmerId   Int
+  userId     Int
+  productId  Int?     // the raw-milk product this feeds into
+  shift      String   @default("AM") // AM | PM
+  qtyLitres  Float
+  fatPercent Float    @default(0)
+  ratePerLitre Float
+  amount     Float
+  notes      String?
+  collectedAt DateTime @default(now())
+
+  farmer Farmer @relation(fields: [farmerId], references: [id])
+
+  @@map("milk_collections")
+}
+
+model StockLedger {
+  id          Int      @id @default(autoincrement())
+  productId   Int
+  type        String   // PURCHASE | SALE | WASTAGE | ADJUSTMENT | MILK_COLLECTION
+  qtyChange   Float    // positive = in, negative = out
+  balanceAfter Float   // product stock after this movement
+  refType     String?  // Purchase | Bill | MilkCollection | Manual
+  refId       Int?     // id of the related record
+  note        String?
+  userId      Int?
+  createdAt   DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id])
+
+  @@index([productId])
+  @@index([type])
+
+  @@map("stock_ledger")
+}
+
+model Bill {
+  id          Int      @id @default(autoincrement())
+  billNo      String   @unique // e.g. C1-0001
+  tokenNo     Int?     // token/slip number for this bill
+  counterId   Int
+  userId      Int
+  shiftId     Int?
+  customerId  Int?
+  subtotal    Float
+  discount    Float    @default(0)
+  total       Float
+  status      String   @default("ACTIVE")  // ACTIVE | CANCELLED | HELD
+  note        String?
+  printCount  Int      @default(0)
+  printedAt   DateTime?
+  createdAt   DateTime @default(now())
+
+  counter    Counter       @relation(fields: [counterId], references: [id])
+  user       User          @relation(fields: [userId], references: [id])
+  shift      Shift?        @relation(fields: [shiftId], references: [id])
+  customer   Customer?     @relation(fields: [customerId], references: [id])
+  items      BillItem[]
+  payments   Payment[]
+  cancellation Cancellation?
+
+  @@map("bills")
+}
+
+model BillItem {
+  id         Int   @id @default(autoincrement())
+  billId     Int
+  productId  Int
+  qty        Float
+  unitPrice  Float
+  subtotal   Float
+
+  bill    Bill    @relation(fields: [billId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+
+  @@map("bill_items")
+}
+
+model Payment {
+  id      Int    @id @default(autoincrement())
+  billId  Int
+  method  String // CASH | UPI | CREDIT
+  amount  Float
+
+  bill Bill @relation(fields: [billId], references: [id])
+
+  @@map("payments")
+}
+
+model Cancellation {
+  id          Int      @id @default(autoincrement())
+  billId      Int      @unique
+  cancelledBy Int
+  reason      String
+  cancelledAt DateTime @default(now())
+
+  bill Bill @relation(fields: [billId], references: [id])
+  user User @relation(fields: [cancelledBy], references: [id])
+
+  @@map("cancellations")
+}
+
+model Setting {
+  id        Int      @id @default(autoincrement())
+  key       String   @unique // e.g. shopName, shopAddress, printerName, paperSize
+  value     String?  // stored as string; JSON-encoded when structured
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}
+
+model PrintProfile {
+  id            Int      @id @default(autoincrement())
+  name          String   @unique // "58mm", "80mm", "A4", or a custom name
+  paperWidthMm  Int      @default(80)   // physical roll width
+  charsPerLine  Int      @default(48)   // 32 for 58mm, 48 for 80mm (font A)
+  autoCut       Boolean  @default(true) // send ESC/POS cut command
+  openDrawer    Boolean  @default(false)
+  fontScale     Int      @default(1)    // 1 = normal, 2 = double height/width for totals
+  showLogo      Boolean  @default(false)
+  showGstin     Boolean  @default(true)
+  showTokenSlip Boolean  @default(true) // print a separate token slip
+  headerText    String?  // extra header line(s), \n separated
+  footerText    String?  // extra footer line(s)
+  isDefault     Boolean  @default(false)
+  isActive      Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+
+  @@map("print_profiles")
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  action    String   // LOGIN | LOGOUT | CREATE_BILL | CANCEL_BILL | EDIT_PRODUCT | etc.
+  entity    String?  // Bill | Product | User | etc.
+  entityId  Int?
+  meta      String?  // JSON string with extra details
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@map("audit_logs")
+}
